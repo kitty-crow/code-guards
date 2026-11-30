@@ -74,7 +74,11 @@ class WindowCache:
         self.connection.commit()
         self.namespace = namespace
         self.scan_id = os.environ.get(TOKEN_ENV)
-        require_worker(self.connection, self.scan_id)
+        try:
+            require_worker(self.connection, self.scan_id)
+        except Exception:
+            self.connection.close()
+            raise
 
     def key(self, window: str, same: str, different: str) -> str:
         material = json.dumps([SCHEMA_VERSION, self.namespace, window, same, different],

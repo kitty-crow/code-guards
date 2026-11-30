@@ -178,12 +178,21 @@ def finish(db: sqlite3.Connection, token: str, initial: int = 3, maximum: int = 
 
 
 def digest(path: Path) -> str:
+    sha = hashlib.sha256()
     with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            sha.update(block)
+    return sha.hexdigest()
 
 
 def completed(db: sqlite3.Connection) -> list[str]:
     return [row[0] for row in db.execute("SELECT token FROM retention_completed ORDER BY generation")]
+
+
+def shard_record(path: Path, rows: int) -> dict:
+    if path.stat().st_size >= 90 * 1024 * 1024:
+        raise ValueError("Managed shard exceeds Git file budget")
+    return {"name": path.name, "rows": rows, "sha256": digest(path)}
 
 
 def export(db: sqlite3.Connection, target: Path) -> None:
@@ -211,7 +220,7 @@ def export(db: sqlite3.Connection, target: Path) -> None:
                     if writer is not None:
                         writer.close()
                         handle.close()
-                        shards.append({"name": path.name, "rows": written, "sha256": digest(path)})
+                        shards.append(shard_record(path, written))
                     path = target / name
                     handle = path.open("wb")
                     writer = gzip.GzipFile(filename="", fileobj=handle, mode="wb", mtime=0)
@@ -223,7 +232,7 @@ def export(db: sqlite3.Connection, target: Path) -> None:
             if writer is not None:
                 writer.close()
                 handle.close()
-                shards.append({"name": path.name, "rows": written, "sha256": digest(path)})
+                shards.append(shard_record(path, written))
         if total != count:
             raise ValueError("Untracked cache scores cannot be published")
     manifest = {"schema": 1, "lineage": lineage, "generation": generation,

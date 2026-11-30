@@ -1,8 +1,6 @@
 """Adaptive retention: no network, GPU, or source scan required."""
-import gzip
 import os
 from pathlib import Path
-import sqlite3
 import sys
 import tempfile
 import unittest
@@ -102,6 +100,21 @@ class RetentionTest(unittest.TestCase):
             import_snapshot(first, self.root / "mirror")
         with self.assertRaises(ValueError):
             export_snapshot(self.root / "mirror", self.root / "legacy")
+
+    def test_deterministic_export_and_divergent_lineage(self):
+        self.scan("one", additions=[self.a])
+        first, second = self.root / "first", self.root / "second"
+        export(self.db, first)
+        export(self.db, second)
+        self.assertEqual({p.name:p.read_bytes() for p in first.iterdir()},
+                         {p.name:p.read_bytes() for p in second.iterdir()})
+        foreign = connect(self.root / "foreign")
+        self.addCleanup(foreign.close)
+        begin(foreign, "foreign")
+        finish(foreign, "foreign")
+        with self.assertRaises(ValueError):
+            restore(foreign, first)
+        self.assertEqual(state(foreign)[1], 1)
 
     def test_corrupt_snapshot_does_not_replace_live_database(self):
         self.scan("one", additions=[self.a])
