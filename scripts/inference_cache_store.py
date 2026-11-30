@@ -15,6 +15,8 @@ from pathlib import Path
 import sqlite3
 from typing import Iterable
 
+from inference_cache_retention import TOKEN_ENV, mark, managed, require_worker
+
 SCHEMA_VERSION = 1
 CREATE = """CREATE TABLE IF NOT EXISTS windows (
     key TEXT PRIMARY KEY,
@@ -71,6 +73,8 @@ class WindowCache:
         self.connection.execute(RAW_CREATE)
         self.connection.commit()
         self.namespace = namespace
+        self.scan_id = os.environ.get(TOKEN_ENV)
+        require_worker(self.connection, self.scan_id)
 
     def key(self, window: str, same: str, different: str) -> str:
         material = json.dumps([SCHEMA_VERSION, self.namespace, window, same, different],
@@ -85,6 +89,9 @@ class WindowCache:
             ).fetchone()
             if row is not None:
                 result[key] = (float(row[0]), float(row[1]))
+        if self.scan_id and result:
+            with self.connection:
+                mark(self.connection, "windows", result, self.scan_id)
         return result
 
     def put_many(self, entries: Iterable[tuple[str, float, float]]) -> None:
@@ -97,6 +104,7 @@ class WindowCache:
             self.connection.executemany(
                 "INSERT OR IGNORE INTO windows(key, same, different) VALUES (?, ?, ?)", values
             )
+            mark(self.connection, "windows", (key for key, _, _ in values), self.scan_id)
 
     def raw_key(self, key: str, provider: str) -> str:
         # The legacy key already includes model weights, tokenizer and input.
@@ -113,6 +121,9 @@ class WindowCache:
             ).fetchone()
             if row is not None:
                 results[key] = raw_pair(json.loads(row[0]))
+        if self.scan_id and results:
+            with self.connection:
+                mark(self.connection, "raw_nli", (self.raw_key(key, provider) for key in results), self.scan_id)
         return results
 
     def put_raw_many(self, entries: Iterable[tuple[str, RawPair]], provider: str) -> None:
@@ -122,6 +133,7 @@ class WindowCache:
             self.connection.executemany(
                 "INSERT OR IGNORE INTO raw_nli(key, logits) VALUES (?, ?)", values
             )
+            mark(self.connection, "raw_nli", (key for key, _ in values), self.scan_id)
 
     def close(self) -> None:
         self.connection.close()
@@ -167,6 +179,8 @@ def export_snapshot(database_dir: Path, output: Path) -> None:
         raise FileNotFoundError(f"Inference cache database does not exist: {database}")
     connection = sqlite3.connect(str(database), timeout=30)
     try:
+        if managed(connection):
+            raise ValueError("Managed cache must use authoritative retention export.")
         entries = connection.execute("SELECT key, same, different FROM windows ORDER BY key")
         writers: dict[str, tuple[object, gzip.GzipFile]] = {}
         try:
@@ -200,6 +214,8 @@ def import_snapshot(source: Path, database_dir: Path) -> None:
         connection.execute("PRAGMA busy_timeout=30000")
         connection.execute("PRAGMA journal_mode=WAL")
         connection.execute(CREATE)
+        if managed(connection):
+            raise ValueError("Legacy merge cannot import into a managed cache.")
         for shard in sorted(source.glob("*.jsonl.gz")):
             batch: list[tuple[str, float, float]] = []
             with gzip.open(shard, "rt", encoding="utf-8") as stream:
