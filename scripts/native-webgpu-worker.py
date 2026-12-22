@@ -24,6 +24,14 @@ OVERLAP = 48
 SAFETY_TOKENS = 8
 
 
+def configure_protocol() -> None:
+    # Node and Bun send UTF-8 JSON over redirected pipes, including on Windows.
+    # Locale-dependent decoding can introduce surrogate code points that the
+    # Rust tokenizer rejects even though Python reports the input as str.
+    sys.stdin.reconfigure(encoding="utf-8", errors="strict")
+    sys.stdout.reconfigure(encoding="utf-8", errors="strict")
+
+
 def emit(message: dict[str, Any]) -> None:
     sys.stdout.write(json.dumps(message, separators=(",", ":")) + "\n")
     sys.stdout.flush()
@@ -428,6 +436,7 @@ def embedding_main(gpu_id: int) -> int:
 
 
 def main() -> int:
+    configure_protocol()
     gpu_id = int(os.environ["CODE_GUARDS_GPU_WORKER_ID"])
     if not 0 <= gpu_id < 16:
         raise ValueError("GPU adapter index must be between 0 and 15.")

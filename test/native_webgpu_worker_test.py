@@ -1,6 +1,9 @@
 """Tests for fail-closed native WebGPU provider evidence without GPU access."""
 import importlib.util
+import io
+import json
 import unittest
+from unittest.mock import patch
 from types import SimpleNamespace
 from pathlib import Path
 
@@ -10,6 +13,20 @@ if spec is None or spec.loader is None:
     raise RuntimeError("Unable to load native WebGPU worker")
 worker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(worker)
+
+
+class UnicodeProtocolTests(unittest.TestCase):
+    def test_redirected_windows_pipes_use_utf8(self):
+        expected = {"premise": "\u201cDid people drink tap water?\u201d \u65e5\u672c"}
+        payload = (json.dumps(expected, ensure_ascii=False) + "\n").encode("utf-8")
+        source = io.TextIOWrapper(io.BytesIO(payload), encoding="cp1252", errors="surrogateescape")
+        output_bytes = io.BytesIO()
+        sink = io.TextIOWrapper(output_bytes, encoding="cp1252")
+        with patch.object(worker.sys, "stdin", source), patch.object(worker.sys, "stdout", sink):
+            worker.configure_protocol()
+            self.assertEqual(json.loads(source.readline()), expected)
+            worker.emit(expected)
+            self.assertEqual(json.loads(output_bytes.getvalue().decode("utf-8")), expected)
 
 
 class ProviderProofTests(unittest.TestCase):
